@@ -160,7 +160,7 @@ function timTabGame2() {
     return tab;
 }
 
-function switchTab(rawTabId) {
+function switchTab(rawTabId, btnEl = null) {
     let tabId = String(rawTabId || '').toLowerCase().replace('tab-', '');
     console.log("📌 Đang chuyển sang tab:", tabId);
 
@@ -204,9 +204,10 @@ function switchTab(rawTabId) {
         btn.classList.add('text-slate-600');
     });
 
-    if (event && event.currentTarget) {
-        event.currentTarget.classList.remove('text-slate-600');
-        event.currentTarget.classList.add('bg-blue-50', 'text-blue-800', 'font-bold');
+    const clickedBtn = btnEl || (typeof window.event !== 'undefined' && window.event ? window.event.currentTarget : null);
+    if (clickedBtn) {
+        clickedBtn.classList.remove('text-slate-600');
+        clickedBtn.classList.add('bg-blue-50', 'text-blue-800', 'font-bold');
     }
 
     if (tabId.includes('1') || tabId.includes('vocab')) {
