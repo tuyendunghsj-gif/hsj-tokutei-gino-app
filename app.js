@@ -70,6 +70,7 @@ const danhSachFileJson = [
 
 let tatCaDuLieuKho = [];
 let tatCaCauHoi1860 = [];
+let tatCaTuVungKho = [];
 let questions = [];
 let currentIndex = 0;
 let currentPracticePage = 1;
@@ -84,6 +85,16 @@ let examTimer = null;
 let examTimeRemaining = 3600; // 60 phút = 3600 giây
 let currentExamLabel = "Bộ đề thi thử";
 
+// Biến dành riêng cho Game Ghi Nhớ Lật Nhanh (Tab 8 - game2)
+let game2Queue = [];           // Hàng đợi thẻ cần học/ôn (lặp lại ngắt quãng khi bấm Chưa nhớ)
+let game2TotalTarget = 20;     // Số lượng từ mỗi lượt (15, 20, 30, 50)
+let game2PageFilter = 'ALL';
+let game2IsFlipped = false;
+let game2AutoSpeak = true;
+let game2KnownCount = 0;
+let game2ReviewCount = 0;
+let game2HardWordKeys = new Set(); // Lưu các từ đã bấm Chưa nhớ để ôn dồn
+
 let duLieuQuyTrinhKho = {
     precut: [],
     chip: [],
@@ -93,6 +104,27 @@ let duLieuQuyTrinhKho = {
     shuuseizai: [],
     seizai: []
 };
+
+// Phím tắt thao tác siêu nhanh khi đang ở tab Game Ghi Nhớ (Space: Lật, 1/←: Chưa nhớ, 2/→: Đã nhớ)
+document.addEventListener('keydown', event => {
+    const game2Tab = timTabGame2();
+    const isGame2Visible = game2Tab && !game2Tab.classList.contains('hidden');
+    if (!isGame2Visible || game2Queue.length === 0) return;
+
+    const tag = (event.target && event.target.tagName) ? event.target.tagName.toLowerCase() : '';
+    if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
+
+    if (event.code === 'Space') {
+        event.preventDefault();
+        latTheNhanhGame2();
+    } else if (game2IsFlipped && (event.key === '1' || event.key === 'ArrowLeft')) {
+        event.preventDefault();
+        danhGiaTuGame2(false);
+    } else if (game2IsFlipped && (event.key === '2' || event.key === 'ArrowRight')) {
+        event.preventDefault();
+        danhGiaTuGame2(true);
+    }
+});
 
 document.addEventListener('DOMContentLoaded', async () => {
     kichHoatChongCopy();
@@ -114,6 +146,20 @@ function enterApp() {
     }
 }
 
+function timTabGame2() {
+    let tab = document.getElementById('tab-game2') ||
+              document.getElementById('game2') ||
+              document.getElementById('tab-8') ||
+              document.getElementById('tab-memory') ||
+              document.getElementById('tab-ghi-nho');
+    if (!tab) {
+        let tabs = document.querySelectorAll('.tab-content');
+        if (tabs.length >= 9) tab = tabs[8];
+        else if (tabs.length >= 8) tab = tabs[7];
+    }
+    return tab;
+}
+
 function switchTab(rawTabId) {
     let tabId = String(rawTabId || '').toLowerCase().replace('tab-', '');
     console.log("📌 Đang chuyển sang tab:", tabId);
@@ -125,12 +171,17 @@ function switchTab(rawTabId) {
 
     document.querySelectorAll('.tab-content').forEach(tab => tab.classList.add('hidden'));
     
-    let activeTab = document.getElementById('tab-' + tabId) || 
+    let activeTab = null;
+    if (tabId.includes('8') || tabId.includes('game2') || tabId.includes('memory') || tabId.includes('ghi-nho')) {
+        activeTab = timTabGame2();
+    } else {
+        activeTab = document.getElementById('tab-' + tabId) || 
                     document.getElementById(tabId) || 
                     document.getElementById('tab-quy-trinh') || 
                     document.getElementById('tab-workflow') || 
                     document.getElementById('tab-6') ||
                     document.getElementById('process');
+    }
 
     if (!activeTab) {
         let tabs = document.querySelectorAll('.tab-content');
@@ -139,6 +190,7 @@ function switchTab(rawTabId) {
         else if (tabId.includes('3') || tabId.includes('exam')) activeTab = tabs[2];
         else if (tabId.includes('4') || tabId.includes('calc') || tabId.includes('tinh')) activeTab = tabs[3];
         else if (tabId.includes('5') || tabId.includes('safety') || tabId.includes('an-toan')) activeTab = tabs[4];
+        else if (tabId.includes('8') || tabId.includes('game2')) activeTab = tabs[7] || tabs[8];
         else activeTab = tabs[5] || tabs[6] || tabs[tabs.length - 1];
     }
                     
@@ -158,7 +210,7 @@ function switchTab(rawTabId) {
     }
 
     if (tabId.includes('1') || tabId.includes('vocab')) {
-        let danhSachTuVung = tatCaDuLieuKho.filter(item => item.TuVungJP || item.ID_TuVung);
+        let danhSachTuVung = tatCaTuVungKho.length > 0 ? tatCaTuVungKho : tatCaDuLieuKho.filter(item => item.TuVungJP || item.ID_TuVung);
         if (danhSachTuVung.length > 0) hienThiDanhSachTuVung(danhSachTuVung);
         else taiRiengFileVocab();
     } else if (tabId.includes('3') || tabId.includes('exam')) {
@@ -171,6 +223,8 @@ function switchTab(rawTabId) {
         hienThiGiaoDienQuyTrinh('precut');
     } else if (tabId.includes('2') || tabId.includes('practice')) {
         hienThiManHinhChonTrangLuyenTap();
+    } else if (tabId.includes('8') || tabId.includes('game2') || tabId.includes('memory') || tabId.includes('ghi-nho')) {
+        khoiTaoGameGhiNho();
     }
 
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -189,6 +243,9 @@ async function taiTatCaDuLieu() {
                     if (tenFile === "CauHoi_1860.json") {
                         tatCaCauHoi1860 = danhSach;
                     }
+                    if (tenFile === "TuVung.json") {
+                        tatCaTuVungKho = danhSach.filter(item => item.TuVungJP && item.NghiaVN);
+                    }
                 }
             }
         } catch (err) {}
@@ -202,8 +259,271 @@ async function taiTatCaDuLieu() {
         if (tatCaCauHoi1860.length === 0) {
             tatCaCauHoi1860 = tatCaDuLieuKho;
         }
+        if (tatCaTuVungKho.length === 0) {
+            tatCaTuVungKho = tatCaDuLieuKho.filter(item => item.TuVungJP && item.NghiaVN);
+        }
         hienThiManHinhChonTrangLuyenTap();
     }
+}
+
+// ================= MODULE 8: GAME FLASHCARD LẬT NHANH & NHỚ LÂU =================
+async function khoiTaoGameGhiNho() {
+    let game2Tab = timTabGame2();
+    if (!game2Tab) return;
+
+    if (tatCaTuVungKho.length === 0) {
+        game2Tab.innerHTML = `<div class="bg-white p-8 rounded-xl border border-slate-200 text-center text-slate-600 font-bold">⏳ Đang tải kho từ vựng ngành gỗ...</div>`;
+        try {
+            let res = await fetch('./TuVung.json');
+            if (res.ok) {
+                let data = await res.json();
+                let arr = Array.isArray(data) ? data : (data.data || Object.values(data)[0] || []);
+                tatCaTuVungKho = arr.filter(item => item.TuVungJP && item.NghiaVN);
+            }
+        } catch (e) {}
+    }
+
+    if (tatCaTuVungKho.length === 0) {
+        game2Tab.innerHTML = `<div class="bg-white p-8 rounded-xl border border-red-200 text-center text-red-600 font-bold">⚠️ Chưa tìm thấy dữ liệu từ vựng trong file TuVung.json!</div>`;
+        return;
+    }
+
+    if (game2Queue.length === 0) {
+        batDauLuotFlashcardMoi(false);
+    } else {
+        renderFlashcardNhanh();
+    }
+}
+
+function taoKeyTuVung(item) {
+    return `${item.TuVungJP || ''}__${item.NghiaVN || ''}`;
+}
+
+function layKhoTuVungTheoPhamVi() {
+    let pool = [...tatCaTuVungKho];
+    if (game2PageFilter === 'HARD_ONLY') {
+        let hardList = pool.filter(item => game2HardWordKeys.has(taoKeyTuVung(item)));
+        if (hardList.length > 0) return hardList;
+    } else if (game2PageFilter !== 'ALL') {
+        let [minP, maxP] = game2PageFilter.split('-').map(Number);
+        let filtered = pool.filter(item => {
+            let p = Number(item.TrangSo || 1);
+            return p >= minP && p <= maxP;
+        });
+        if (filtered.length > 0) pool = filtered;
+    }
+    return pool;
+}
+
+function batDauLuotFlashcardMoi(chiOnTuKho = false) {
+    if (chiOnTuKho) {
+        game2PageFilter = 'HARD_ONLY';
+    }
+
+    let pool = layKhoTuVungTheoPhamVi();
+    let soLuongLay = chiOnTuKho ? pool.length : Math.min(game2TotalTarget, pool.length);
+    let selected = [...pool].sort(() => Math.random() - 0.5).slice(0, soLuongLay);
+
+    game2Queue = selected.map(item => {
+        let parsed = parseTuVungJP(item.TuVungJP || "");
+        return {
+            key: taoKeyTuVung(item),
+            jpDisplay: parsed.display,
+            furigana: item.Furigana || "",
+            speechText: parsed.speech || item.TuVungJP || "",
+            vnText: item.NghiaVN || "",
+            pageNo: item.TrangSo || 1,
+            seenCount: 0
+        };
+    });
+
+    game2IsFlipped = false;
+    game2KnownCount = 0;
+    game2ReviewCount = 0;
+    renderFlashcardNhanh();
+}
+
+function doiSoLuongTuGame2(val) {
+    game2TotalTarget = Number(val);
+    if (game2PageFilter === 'HARD_ONLY') game2PageFilter = 'ALL';
+    batDauLuotFlashcardMoi(false);
+}
+
+function doiPhamViGame2(val) {
+    game2PageFilter = val;
+    batDauLuotFlashcardMoi(false);
+}
+
+function batTatTuDongDocGame2() {
+    game2AutoSpeak = !game2AutoSpeak;
+    renderFlashcardNhanh();
+}
+
+function latTheNhanhGame2() {
+    if (game2Queue.length === 0) return;
+    game2IsFlipped = !game2IsFlipped;
+    let currentCard = game2Queue[0];
+    if (game2AutoSpeak && currentCard && currentCard.speechText) {
+        phatAmThanh(currentCard.speechText);
+    }
+    renderFlashcardNhanh();
+}
+
+function danhGiaTuGame2(daNho) {
+    if (game2Queue.length === 0) return;
+    let currentCard = game2Queue.shift();
+    currentCard.seenCount = (currentCard.seenCount || 0) + 1;
+
+    if (daNho) {
+        game2KnownCount++;
+        game2HardWordKeys.delete(currentCard.key);
+    } else {
+        game2ReviewCount++;
+        game2HardWordKeys.add(currentCard.key);
+        // Lặp lại ngắt quãng: chèn lại sau 3 thẻ tiếp theo để não ghi nhớ sâu hơn
+        let insertPos = Math.min(3, game2Queue.length);
+        game2Queue.splice(insertPos, 0, currentCard);
+    }
+
+    game2IsFlipped = false;
+    renderFlashcardNhanh();
+}
+
+function renderFlashcardNhanh() {
+    let game2Tab = timTabGame2();
+    if (!game2Tab) return;
+
+    let soTuKhoDangLuu = game2HardWordKeys.size;
+
+    if (game2Queue.length === 0) {
+        game2Tab.innerHTML = `
+            <div class="bg-white p-8 rounded-xl border border-slate-200 shadow-sm text-center space-y-5 max-w-xl mx-auto">
+                <div class="text-5xl">⚡</div>
+                <h2 class="text-2xl font-bold text-emerald-600">HOÀN THÀNH LƯỢT LẬT NHANH!</h2>
+                <p class="text-sm text-slate-700 font-medium">
+                    Đã xác nhận nhớ: <strong>${game2KnownCount}</strong> lần • Lượt ôn lại: <strong>${game2ReviewCount}</strong> lần.
+                </p>
+                <div class="flex flex-wrap justify-center gap-3 pt-2">
+                    <button onclick="batDauLuotFlashcardMoi(false)" class="px-6 py-2.5 bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold rounded-xl shadow-sm transition cursor-pointer">
+                        🚀 Làm lượt từ mới ngay
+                    </button>
+                    ${soTuKhoDangLuu > 0 ? `
+                        <button onclick="batDauLuotFlashcardMoi(true)" class="px-6 py-2.5 bg-orange-600 hover:bg-orange-700 text-white text-sm font-bold rounded-xl shadow-sm transition cursor-pointer">
+                            🔥 Ôn lại ${soTuKhoDangLuu} từ khó
+                        </button>
+                    ` : ''}
+                </div>
+            </div>
+        `;
+        return;
+    }
+
+    let card = game2Queue[0];
+    let conLai = game2Queue.length;
+
+    let html = `
+        <div class="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-5 max-w-3xl mx-auto">
+            <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b pb-4">
+                <div>
+                    <h2 class="text-lg font-bold text-blue-900">⚡ 8. Flashcard Lật Nhanh Ghi Nhớ Từ Vựng</h2>
+                    <p class="text-xs text-slate-500">Thao tác nhanh bằng chuột hoặc phím tắt: <kbd class="px-1.5 py-0.5 bg-slate-100 border rounded text-[11px]">Space</kbd> lật thẻ • <kbd class="px-1.5 py-0.5 bg-slate-100 border rounded text-[11px]">1</kbd> chưa nhớ • <kbd class="px-1.5 py-0.5 bg-slate-100 border rounded text-[11px]">2</kbd> đã nhớ</p>
+                </div>
+                <button onclick="batTatTuDongDocGame2()" class="px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${game2AutoSpeak ? 'bg-blue-50 text-blue-800 border-blue-200' : 'bg-slate-100 text-slate-500 border-slate-200'}">
+                    ${game2AutoSpeak ? '🔊 Tự đọc tiếng Nhật: BẬT' : '🔇 Tự đọc tiếng Nhật: TẮT'}
+                </button>
+            </div>
+
+            <!-- Thanh cấu hình nhanh -->
+            <div class="flex flex-wrap justify-between items-center gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs">
+                <div class="flex flex-wrap items-center gap-2">
+                    <select onchange="doiPhamViGame2(this.value)" class="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-bold text-slate-800 cursor-pointer">
+                        <option value="ALL" ${game2PageFilter === 'ALL' ? 'selected' : ''}>📚 Tất cả trang (${tatCaTuVungKho.length} từ)</option>
+                        <option value="1-15" ${game2PageFilter === '1-15' ? 'selected' : ''}>Trang 1 – 15</option>
+                        <option value="16-30" ${game2PageFilter === '16-30' ? 'selected' : ''}>Trang 16 – 30</option>
+                        <option value="31-45" ${game2PageFilter === '31-45' ? 'selected' : ''}>Trang 31 – 45</option>
+                        <option value="46-62" ${game2PageFilter === '46-62' ? 'selected' : ''}>Trang 46 – 62</option>
+                        ${soTuKhoDangLuu > 0 ? `<option value="HARD_ONLY" ${game2PageFilter === 'HARD_ONLY' ? 'selected' : ''}>🔥 Từ hay quên (${soTuKhoDangLuu} từ)</option>` : ''}
+                    </select>
+
+                    <select onchange="doiSoLuongTuGame2(this.value)" class="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-bold text-slate-800 cursor-pointer">
+                        <option value="15" ${game2TotalTarget === 15 ? 'selected' : ''}>15 từ / lượt</option>
+                        <option value="20" ${game2TotalTarget === 20 ? 'selected' : ''}>20 từ / lượt</option>
+                        <option value="30" ${game2TotalTarget === 30 ? 'selected' : ''}>30 từ / lượt</option>
+                        <option value="50" ${game2TotalTarget === 50 ? 'selected' : ''}>50 từ / lượt</option>
+                    </select>
+                </div>
+
+                <div class="flex items-center space-x-2">
+                    <span class="px-2.5 py-1 bg-blue-100 text-blue-900 rounded-lg font-bold">Còn lại: ${conLai} thẻ</span>
+                    <span class="px-2.5 py-1 bg-emerald-100 text-emerald-800 rounded-lg font-bold">Đã nhớ: ${game2KnownCount}</span>
+                    ${soTuKhoDangLuu > 0 ? `
+                        <button onclick="batDauLuotFlashcardMoi(true)" class="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded-lg font-bold cursor-pointer">
+                            🔥 Ôn ${soTuKhoDangLuu} từ khó
+                        </button>
+                    ` : ''}
+                </div>
+            </div>
+
+            <!-- Thẻ Flashcard chính -->
+            <div onclick="latTheNhanhGame2()" class="min-h-[250px] p-6 rounded-2xl border-2 transition cursor-pointer select-none flex flex-col justify-between ${game2IsFlipped ? 'bg-gradient-to-br from-amber-50 to-orange-50/50 border-orange-400 shadow-md' : 'bg-gradient-to-br from-blue-50 to-slate-50 border-blue-300 hover:border-blue-500 shadow-sm'}">
+                <div class="flex justify-between items-center text-xs">
+                    <span class="px-2.5 py-1 rounded-full font-bold ${game2IsFlipped ? 'bg-orange-100 text-orange-800' : 'bg-blue-100 text-blue-800'}">
+                        ${game2IsFlipped ? '🇻🇳 MẶT SAU — NGHĨA TIẾNG VIỆT' : '🇯🇵 MẶT TRƯỚC — TỪ TIẾNG NHẬT'}
+                    </span>
+                    <div class="flex items-center space-x-2">
+                        ${card.seenCount > 0 ? `<span class="px-2 py-0.5 rounded-full bg-red-100 text-red-700 font-bold text-[11px]">Ôn lại lần ${card.seenCount}</span>` : ''}
+                        <span class="text-slate-500 font-semibold">Trang ${card.pageNo}</span>
+                    </div>
+                </div>
+
+                <div class="text-center my-auto py-4 space-y-2">
+                    <div class="text-2xl sm:text-3xl font-extrabold text-blue-950 leading-relaxed">
+                        ${card.jpDisplay}
+                    </div>
+                    ${card.furigana ? `<div class="text-sm text-orange-600 font-semibold">(${card.furigana})</div>` : ''}
+
+                    ${game2IsFlipped ? `
+                        <div class="pt-4 mt-3 border-t border-orange-200">
+                            <div class="text-xl sm:text-2xl font-bold text-emerald-700">
+                                🇻🇳 ${card.vnText}
+                            </div>
+                        </div>
+                    ` : `
+                        <div class="pt-3 text-xs text-slate-400 font-medium">
+                            👆 Bấm vào thẻ (hoặc nhấn Space) để xem nghĩa tiếng Việt
+                        </div>
+                    `}
+                </div>
+
+                <div class="flex justify-between items-center text-xs text-slate-500" onclick="event.stopPropagation()">
+                    <button onclick="phatAmThanh('${card.speechText.replace(/'/g, "\\'")}')" class="px-3 py-1 bg-white hover:bg-blue-100 text-blue-800 border border-slate-200 rounded-lg font-bold cursor-pointer">
+                        🔊 Nghe phát âm
+                    </button>
+                    <span>${game2IsFlipped ? 'Chọn mức nhớ bên dưới để qua thẻ tiếp' : 'Nhớ nhanh nghĩa trước khi lật'}</span>
+                </div>
+            </div>
+
+            <!-- 2 nút đánh giá thao tác nhanh -->
+            ${game2IsFlipped ? `
+                <div class="grid grid-cols-2 gap-3 pt-1">
+                    <button onclick="danhGiaTuGame2(false)" class="py-3.5 px-4 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-sm shadow-sm transition active:scale-95 cursor-pointer">
+                        😅 Chưa nhớ — Lặp lại sớm (Phím 1)
+                    </button>
+                    <button onclick="danhGiaTuGame2(true)" class="py-3.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-sm shadow-sm transition active:scale-95 cursor-pointer">
+                        ✅ Đã nhớ — Qua từ mới (Phím 2)
+                    </button>
+                </div>
+            ` : `
+                <div class="flex justify-center pt-1">
+                    <button onclick="latTheNhanhGame2()" class="px-8 py-3 bg-blue-700 hover:bg-blue-800 text-white rounded-xl font-bold text-sm shadow-sm transition active:scale-95 cursor-pointer">
+                        🔄 Lật xem nghĩa (Space)
+                    </button>
+                </div>
+            `}
+        </div>
+    `;
+
+    game2Tab.innerHTML = html;
 }
 
 // ================= MODULE 2: LUYỆN TẬP PHÂN CHIA 62 TRANG (30 CÂU / TRANG) =================
@@ -621,7 +941,6 @@ async function batDauThiThu(deSo) {
 
     examTab.innerHTML = `<div class="p-10 text-center text-slate-600 font-bold">⏳ Đang khởi tạo Bộ đề số ${deSo} / 62...</div>`;
 
-    // 1. Lấy đúng cụm 30 câu tương ứng với Đề số (Đề 1: 0-29, Đề 2: 30-59, ..., Đề 62: 1830-1859)
     let ds1860 = [];
     try {
         let res = await fetch('./CauHoi_1860.json');
@@ -647,7 +966,6 @@ async function batDauThiThu(deSo) {
         _dapAnChuan: q.DapAn || q.answer || q.DapAnDung || ""
     }));
 
-    // 2. Lấy 2 câu từ NhanDangHinhAnh.json (Câu 31 & 32)
     let dsAnToan = [];
     try {
         let res = await fetch('./NhanDangHinhAnh.json');
@@ -664,7 +982,6 @@ async function batDauThiThu(deSo) {
         _dapAnChuan: raw.DapAn || raw.answer || raw.DapAnDung || ""
     }));
 
-    // 3. Lấy 1 câu từ BaiTapTinhToan.json (Câu 33)
     let dsTinhToan = [];
     try {
         let res = await fetch('./BaiTapTinhToan.json');
@@ -682,7 +999,6 @@ async function batDauThiThu(deSo) {
         _dapAnChuan: dapAnTinhToan
     };
 
-    // 4. Lấy 2 câu từ 7 file Quy Trình (Câu 34 & 35)
     let fileQuyTrinhList = [
         "GhepNoi_Precut.json",
         "GhepNoi_Chip.json",
@@ -726,11 +1042,10 @@ async function batDauThiThu(deSo) {
         });
     }
 
-    // Tổng hợp đủ 35 câu: 30 câu từ 1860 + 2 câu An toàn + 1 câu Tính toán + 2 câu Quy trình
     examQuestions = [...phan1860, ...cauAnToanList, cauTinhToan, ...chonQuyTrinh];
     examCurrentIndex = 0;
     examUserAnswers = {};
-    examTimeRemaining = 3600; // 60 phút
+    examTimeRemaining = 3600;
     currentExamLabel = `Bộ đề số ${deSo} / 62`;
 
     khoiDongDongHoThiThu();
